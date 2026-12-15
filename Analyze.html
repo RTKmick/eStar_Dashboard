@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <base target="_top">
-    <title>數據分析儀表板 V1.2.9</title>
+    <title>數據分析儀表板 V1.3.0</title>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
     
     <script type="text/javascript" src="https://www.gstatic.com/charts/loader.js"></script>
@@ -167,6 +167,13 @@
         .stat-label { font-size: 0.9rem; opacity: 0.95; margin-bottom: 5px; font-weight: 500; }
         .stat-value { font-size: 2rem; font-weight: 800; letter-spacing: 1px; }
 
+        #overview-panel .stat-card { box-sizing: border-box; padding: 12px 6px; }
+        #overview-panel .comparison { background: #253143; }
+        .comparison .stat-value { font-size: clamp(1.25rem, 2vw, 1.75rem); }
+        .comparison small { color: #c9d1d9; margin-top: 4px; }
+        #visit-yoy[data-trend="up"] { color: #62e89e; }
+        #visit-yoy[data-trend="down"] { color: #ff8585; }
+
         /* 顏色定義 */
         .bg-danger { background-color: #dc3545 !important; }
         .bg-warning { background-color: #ffc107 !important; color: #212529 !important; } 
@@ -233,10 +240,18 @@
                     </div>
                 </div>
 
-                <div style="flex: 1 1 100%;">
-                    <div class="stat-card bg-gray">
-                        <div class="stat-label" id="previous-year-label">去年</div>
-                        <div class="stat-value" id="count-previous-year">Loading...</div>
+                <div style="flex: 1 1 45%;">
+                    <div class="stat-card comparison">
+                        <div class="stat-label">去年同期來客數</div>
+                        <div class="stat-value" id="count-previous-year">—</div>
+                        <small id="previous-year-label"></small>
+                    </div>
+                </div>
+                <div style="flex: 1 1 45%;">
+                    <div class="stat-card comparison">
+                        <div class="stat-label">來客年增率 (YoY)</div>
+                        <div class="stat-value" id="visit-yoy">—</div>
+                        <small id="yoy-note">今年累計比去年同期</small>
                     </div>
                 </div>
             </div>
@@ -590,27 +605,64 @@
         run();
     }
 
+    function updateVisitComparison(data, today) {
+        const previous = today.getFullYear() - 1;
+        const month = today.getMonth();
+        // 閏年 2/29 對應去年 2/28。
+        const day = Math.min(today.getDate(), new Date(previous, month + 1, 0).getDate());
+        document.getElementById('previous-year-label').textContent =
+            previous + '/1/1 – ' + (month + 1) + '/' + day;
+
+        const prior = document.getElementById('count-previous-year');
+        const rate = document.getElementById('visit-yoy');
+        const note = document.getElementById('yoy-note');
+        prior.textContent = rate.textContent = '資料不足';
+        rate.dataset.trend = 'neutral';
+        note.textContent = '今年累計比去年同期';
+
+        // API 只列有來客的日期，缺日不代表缺資料。2025 年 9 月才開始記錄。
+        if (previous <= 2025) return;
+        const months = new Set();
+        let total = 0;
+        for (const row of data.calendarData || []) {
+            const m = Number(row.m);
+            const d = Number(row.d);
+            if (Number(row.y) !== previous || m > month || (m === month && d > day)) continue;
+            const count = Number(row.count);
+            if (row.count == null || row.count === '' || !Number.isSafeInteger(count) || count < 0 ||
+                !Number.isInteger(m) || m < 0 || !Number.isInteger(d) || d < 1 ||
+                d > new Date(previous, m + 1, 0).getDate()) return;
+            months.add(m);
+            total += count;
+        }
+        if (months.size !== month + 1) return;
+        prior.textContent = total.toLocaleString('zh-TW');
+        if (!total) {
+            rate.textContent = '—';
+            note.textContent = '去年同期為 0';
+            return;
+        }
+        const current = data.summary?.year?.count;
+        if (current == null || current === '' || !Number.isSafeInteger(Number(current)) || current < 0) return;
+        const change = (Number(current) - total) * 100 / total;
+        rate.dataset.trend = change > 0 ? 'up' : change < 0 ? 'down' : 'neutral';
+        rate.textContent = (change > 0 ? '+' : '') + change.toFixed(1) + '%';
+    }
+
     // 🆕 更新概況數據
     function updateOverview(data) {
         var todayVal = (data.summary && data.summary.today) ? data.summary.today.count : 0;
         var weekVal = (data.summary && data.summary.week) ? data.summary.week.count : 0;
         var monthVal = (data.summary && data.summary.month) ? data.summary.month.count : 0;
         var yearVal = (data.summary && data.summary.year) ? data.summary.year.count : 0;
-        const year = new Date().getFullYear();
-        const previous = year - 1;
-        const days = (data.calendarData || []).filter(day => Number(day.y) === previous);
-        document.getElementById('current-year-label').textContent = '今年 (' + year + ')';
-        // 2025 年才開始記錄，不能當作完整年度。
-        document.getElementById('previous-year-label').textContent =
-            '去年 (' + previous + (previous === 2025 ? '，部分月份' : '') + ')';
+        const today = new Date();
+        document.getElementById('current-year-label').textContent = '今年 (' + today.getFullYear() + ')';
+        updateVisitComparison(data, today);
 
         animateValue("count-today", 0, todayVal, 1000);
         animateValue("count-week", 0, weekVal, 1000);
         animateValue("count-month", 0, monthVal, 1000);
         animateValue("count-year", 0, yearVal, 1000);
-        document.getElementById('count-previous-year').textContent = days.length
-            ? days.reduce((sum, day) => sum + Number(day.count), 0)
-            : '無資料';
     }
 
     function drawAllCharts(data) {
