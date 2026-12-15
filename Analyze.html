@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html>
 <head>
+    <meta charset="UTF-8">
     <base target="_top">
     <title>數據分析儀表板 V1.2.9</title>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
@@ -227,15 +228,15 @@
                 </div>
                 <div style="flex: 1 1 45%;">
                     <div class="stat-card bg-success">
-                        <div class="stat-label">年度 (Current)</div>
+                        <div class="stat-label" id="current-year-label">今年</div>
                         <div class="stat-value" id="count-year">0</div>
                     </div>
                 </div>
 
                 <div style="flex: 1 1 100%;">
                     <div class="stat-card bg-gray">
-                        <div class="stat-label">年度 (2025_10-12)</div>
-                        <div class="stat-value" id="count-2025">Loading...</div>
+                        <div class="stat-label" id="previous-year-label">去年</div>
+                        <div class="stat-value" id="count-previous-year">Loading...</div>
                     </div>
                 </div>
             </div>
@@ -354,16 +355,41 @@
     };
         
     function initDashboard() {
-        runDataFetch(); 
-        autoRefreshTimer = setInterval(runDataFetch, 3600000); 
-        updateHeaderTime();       
-        loadRevenueCharts();    
+        refreshDashboard();
+        autoRefreshTimer = setInterval(() => refreshDashboard(), 3600000);
+        updateHeaderTime();
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden && revenueDay !== new Date().toDateString()) refreshDashboard();
+        });
     }
 
-    function loadRevenueCharts() {
+    let revenueDay = null;
+    let refreshInProgress = false;
+
+    async function refreshDashboard(forceRevenue = false) {
+        if (refreshInProgress) return;
+        refreshInProgress = true;
+        const icon = document.getElementById('iconRefresh');
+        icon.classList.add('spin-anim');
+        try {
+            const day = new Date().toDateString();
+            const requests = [runDataFetch()];
+            if (forceRevenue || day !== revenueDay) requests.push(loadRevenueCharts(day));
+            await Promise.all(requests);
+        } finally {
+            refreshInProgress = false;
+            icon.classList.remove('spin-anim');
+        }
+    }
+
+    function loadRevenueCharts(day) {
         console.log('1. 準備抓取營收資料...');          
-        callApi('getRevenueData')
-            .then(drawRevenueCharts)
+        return callApi('getRevenueData')
+            .then(data => {
+                if (!data?.monthly || !data?.annual) throw new Error('營收資料不完整');
+                drawRevenueCharts(data);
+                revenueDay = day;
+            })
             .catch(err => console.error("營收資料讀取失敗", err));
     }
 
@@ -495,8 +521,7 @@
     }
 
     document.getElementById('btnRefresh').addEventListener('click', function() {
-        document.getElementById('iconRefresh').classList.add('spin-anim');
-        runDataFetch();
+        refreshDashboard(true);
     });
 
     let resizeTimer;
@@ -514,13 +539,12 @@
 
     function runDataFetch() {
         console.log('開始更新數據...');
-        callApi('getAnalysisData')
+        return callApi('getAnalysisData')
             .then(onDataSuccess)
             .catch(onDataFailure);
     }
 
     function onDataSuccess(data) {
-        document.getElementById('iconRefresh').classList.remove('spin-anim');
         if (data.error) { onDataFailure(new Error(data.error)); return; }
         globalCachedData = data;
         drawAllCharts(data);
@@ -528,7 +552,6 @@
     }
 
     function onDataFailure(error) {
-        document.getElementById('iconRefresh').classList.remove('spin-anim');
         console.warn('更新失敗，請檢查網路連線。', error);
     }
 
@@ -573,13 +596,21 @@
         var weekVal = (data.summary && data.summary.week) ? data.summary.week.count : 0;
         var monthVal = (data.summary && data.summary.month) ? data.summary.month.count : 0;
         var yearVal = (data.summary && data.summary.year) ? data.summary.year.count : 0;
-        var year2025Val = (data.year2025) ? data.year2025 : 0;
+        const year = new Date().getFullYear();
+        const previous = year - 1;
+        const days = (data.calendarData || []).filter(day => Number(day.y) === previous);
+        document.getElementById('current-year-label').textContent = '今年 (' + year + ')';
+        // 2025 年才開始記錄，不能當作完整年度。
+        document.getElementById('previous-year-label').textContent =
+            '去年 (' + previous + (previous === 2025 ? '，部分月份' : '') + ')';
 
         animateValue("count-today", 0, todayVal, 1000);
         animateValue("count-week", 0, weekVal, 1000);
         animateValue("count-month", 0, monthVal, 1000);
         animateValue("count-year", 0, yearVal, 1000);
-        animateValue("count-2025", 0, year2025Val, 1000);
+        document.getElementById('count-previous-year').textContent = days.length
+            ? days.reduce((sum, day) => sum + Number(day.count), 0)
+            : '無資料';
     }
 
     function drawAllCharts(data) {
@@ -588,7 +619,7 @@
         if (data.consumptionTypes) drawConsumptionChart(data.consumptionTypes);
         if (data.monthlyVisits) drawMonthlyChart(data.monthlyVisits);
         if (data.weeklyVisits) drawWeeklyChart(data.weeklyVisits, data.weeklyTarget);
-        if (data.calendarData) drawCalendarChart(data.calendarData);
+        drawCalendarChart(data.calendarData || []);
         if (data.topCustomers) drawTop50Chart(data.topCustomers);
     }
 
@@ -665,13 +696,13 @@
     function drawMonthlyChart(data) {
         const dt = new google.visualization.DataTable();
         dt.addColumn('string', '月份');
-        dt.addColumn('number', '目標/對比'); 
+        dt.addColumn('number', '目標'); 
         dt.addColumn('number', '實際來客');
         dt.addRows(data.map(i => [i.month, i.target, i.visits]));
         new google.visualization.ColumnChart(document.getElementById('monthlyChartContainer')).draw(dt, {
             ...darkThemeOptions,  // <--- 補上這行
             colors: ['#ff9900', '#4e73df'], 
-            legend: { position: 'bottom' },
+            legend: { position: 'bottom', maxLines: 2, textStyle: { color: '#e6e6e6', fontSize: 12 } },
             vAxis: { format: '0', gridlines: { count: 5, color: '#f3f3f3' } },
             chartArea: { left: 50, top: 30, width: '100%', height: '70%' },
             animation: { startup: true, duration: 1000, easing: 'out' },
@@ -702,11 +733,8 @@
     function drawCalendarChart(data) {
         const mainContainer = document.getElementById('calendarChartContainer');
         mainContainer.innerHTML = ''; 
-        let globalMaxCount = 0;
-        data.forEach(d => { if (d.count > globalMaxCount) globalMaxCount = d.count; });
-        const dataByYear = {};
-        data.forEach(item => { if (!dataByYear[item.y]) dataByYear[item.y] = []; dataByYear[item.y].push(item); });
-        const years = Object.keys(dataByYear).sort();
+        const yearNow = new Date().getFullYear();
+        const years = [yearNow - 1, yearNow];
         const containerWidth = Math.max(mainContainer.offsetWidth, 900); 
         let autoCellSize = (containerWidth - 50) / 53;
         if (autoCellSize < 16) autoCellSize = 16;
@@ -716,7 +744,12 @@
             yearDiv.style.width = containerWidth + 'px';
             yearDiv.style.height = (autoCellSize * 9 + 40) + 'px';
             mainContainer.appendChild(yearDiv);
-            const yearData = dataByYear[year];
+            const yearData = data.filter(day => Number(day.y) === year);
+            if (!yearData.length) {
+                yearDiv.textContent = year + ' 年尚無來客資料';
+                yearDiv.style.height = 'auto';
+                return;
+            }
             const dt = new google.visualization.DataTable();
             dt.addColumn({ type: 'date', id: 'Date' });
             dt.addColumn({ type: 'number', id: 'Visits' });
